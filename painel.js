@@ -23,18 +23,33 @@
     } catch (e) { /* alguns tipos de campo não permitem ler a seleção */ }
     return String(window.getSelection() || '');
   }
-  // Endereço do cliente no cartão do contrato
+  // Endereço do cliente na tela, inclusive em quadros internos do mesmo site
   function enderecoDaTela() {
-    var seletores = ['.address-section .address', 'span.address'];
-    for (var i = 0; i < seletores.length; i++) {
-      var achados = Array.prototype.slice.call(document.querySelectorAll(seletores[i]));
-      var visivel = achados.filter(function (e) { return e.getClientRects().length && e.textContent.trim(); })[0];
-      if (visivel) return visivel.textContent;
+    var docs = [document];
+    Array.prototype.forEach.call(document.querySelectorAll('iframe'), function (f) {
+      try { if (f.contentDocument) docs.push(f.contentDocument); } catch (e) { /* quadro de outro site */ }
+    });
+    function visivel(e) { return e.getClientRects().length && e.textContent.trim(); }
+    for (var i = 0; i < docs.length; i++) {
+      var seletores = ['.address-section .address', 'span.address'];
+      for (var j = 0; j < seletores.length; j++) {
+        var achado = Array.prototype.filter.call(docs[i].querySelectorAll(seletores[j]), visivel)[0];
+        if (achado) return limpar(achado.textContent);
+      }
+      // Plano B: o texto logo depois de um rótulo "Endereço"
+      var rotulos = docs[i].querySelectorAll('span,label,strong,b,p,dt,th,td,div');
+      for (var k = 0; k < rotulos.length; k++) {
+        var r = rotulos[k];
+        if (r.children.length || !/^endere[çc]o( do cliente)?\s*:?$/i.test(r.textContent.trim())) continue;
+        var prox = r.nextElementSibling;
+        if (prox && visivel(prox)) return limpar(prox.value || prox.textContent);
+      }
     }
     return '';
   }
+  function limpar(s) { return String(s).replace(/\s+/g, ' ').trim().slice(0, 200); }
   // Se houver texto selecionado, ele tem prioridade sobre o endereço da tela
-  var termo = (selecao().trim() || enderecoDaTela()).replace(/\s+/g, ' ').trim().slice(0, 200);
+  var termo = limpar(selecao()) || enderecoDaTela();
 
   var ID = 'painel-atendimento';
   var antigo = document.getElementById(ID);
@@ -71,6 +86,14 @@
   var ir = el('button', 'padding:7px 12px;border:0;border-radius:7px;background:#c2410c;color:#fff;font:inherit;font-weight:600;cursor:pointer;', 'Buscar');
   busca.appendChild(campo);
   busca.appendChild(ir);
+  var auto = el('button', 'margin:10px 14px 0;padding:8px;border:1px solid #c2410c;border-radius:7px;background:#fff;color:#c2410c;font:inherit;font-weight:600;cursor:pointer;', 'Pegar endereço do cliente');
+  auto.onclick = function () {
+    var e = enderecoDaTela();
+    if (e) { campo.value = e; buscar(); return; }
+    pedido++; // descarta busca em andamento
+    falhou('Endereço do cliente', 'Não achei o endereço nesta tela.',
+      'Abra os dados do cliente e tente de novo, ou digite o endereço no campo acima.');
+  };
   busca.onsubmit = function (e) { e.preventDefault(); buscar(); };
   // Impede que atalhos de teclado do sistema disparem enquanto se digita
   ['keydown', 'keypress', 'keyup'].forEach(function (t) {
@@ -79,6 +102,7 @@
 
   var corpo = el('div', 'padding:4px 14px 14px;overflow:auto;');
   painel.appendChild(topo);
+  painel.appendChild(auto);
   painel.appendChild(busca);
   painel.appendChild(corpo);
   raiz.appendChild(painel);
@@ -162,12 +186,7 @@
   }
 
   function mostrar(d) {
-    if (!d.ok && d.erro === 'Token inválido') {
-      pedirToken(TOKEN ? 'Token incorreto. Digite de novo:' : 'Digite o token de acesso:');
-      return;
-    }
     corpo.textContent = '';
-    if (!d.ok) { add('margin-top:10px;color:#b91c1c;', 'Erro: ' + d.erro); return; }
 
     if (d.mapa) {
       var cores = { alerta: '#fee2e2;color:#991b1b;', atencao: '#fef3c7;color:#92400e;', ok: '#dcfce7;color:#166534;' };
@@ -218,7 +237,7 @@
   // Plano B: o servidor devolve a página pronta dentro de um iframe
   function alternativa(q) {
     corpo.textContent = '';
-    add('margin-top:10px;color:#92400e;', 'Conexão direta bloqueada. Usando o modo alternativo:');
+    add('margin-top:10px;color:#92400e;', 'Parou em: Conexão. O navegador bloqueou o acesso direto ou está sem internet. Tentando o modo alternativo:');
     var nome = 'atendimento' + Date.now();
     var quadro = el('iframe', 'width:100%;height:380px;border:0;');
     quadro.name = nome;
@@ -239,22 +258,88 @@
     link('Ficou em branco? Abrir em nova aba', API_URL + '?formato=html&q=' + encodeURIComponent(q) + '&token=' + encodeURIComponent(TOKEN));
   }
 
+  // Mostra até onde a consulta chegou. Abre sozinho quando algo falhou
+  function mostrarEtapas(etapas, aberto) {
+    var marcas = { ok: ['✓', '#166534'], erro: ['✗', '#b91c1c'], info: ['•', '#4b5563'], pulada: ['–', '#6b7280'] };
+    var cx = el('details', 'margin-top:14px;padding-top:8px;border-top:1px solid #e5e7eb;font-size:13px;');
+    cx.open = aberto;
+    cx.appendChild(el('summary', 'cursor:pointer;font-weight:600;', 'Etapas da consulta'));
+    etapas.forEach(function (e) {
+      var m = marcas[e.nivel];
+      add('padding:2px 0;color:' + m[1] + ';', m[0] + ' ' + e.nome + ': ' + e.detalhe, cx);
+    });
+    corpo.appendChild(cx);
+  }
+
+  function falhou(etapa, motivo, dica, etapas) {
+    corpo.textContent = '';
+    var cx = add('margin-top:12px;padding:10px 12px;border-radius:8px;background:#fee2e2;color:#991b1b;');
+    add('font-weight:700;', 'Parou em: ' + etapa, cx);
+    add('', motivo, cx);
+    if (dica) add('margin-top:6px;', dica, cx);
+    if (etapas && etapas.length) mostrarEtapas(etapas, true);
+  }
+
+  function receber(d) {
+    if (d.erro === 'Token inválido') {
+      pedirToken(TOKEN ? 'Token incorreto. Digite de novo:' : 'Digite o token de acesso:');
+      return;
+    }
+    if (!d.etapas) {
+      falhou('Versão do Apps Script', 'O código implantado é antigo.',
+        'Cole o novo Codigo.gs e use Implantar > Gerenciar implantações > lápis > Nova versão.');
+      return;
+    }
+    var etapas = [{ nome: 'Conexão', nivel: 'ok', detalhe: 'o Apps Script respondeu' }].concat(d.etapas);
+    var erro = d.etapas.filter(function (e) { return e.nivel === 'erro'; })[0];
+    if (!d.ok || (erro && !d.chamados.length && !d.mapa)) {
+      falhou(erro ? erro.nome : 'Consulta', erro ? erro.detalhe : d.erro,
+        erro && erro.nome === 'Localização' ? 'Corrija o endereço no campo acima e busque de novo. Tente só rua, cidade e estado.' : '', etapas);
+      return;
+    }
+    mostrar(d);
+    mostrarEtapas(etapas, !!erro);
+  }
+
   var pedido = 0;
   function buscar() {
     var q = campo.value.trim();
-    if (!q) { campo.focus(); return; }
+    if (!q) { falhou('Termo da busca', 'O campo está vazio.', 'Digite algo ou use o botão "Pegar endereço do cliente".'); campo.focus(); return; }
     var n = ++pedido; // ignora respostas de buscas antigas
     corpo.textContent = '';
     add('margin-top:10px;', 'Buscando…');
+    var limite = setTimeout(function () {
+      if (n !== pedido) return;
+      pedido++;
+      falhou('Conexão', 'O Apps Script não respondeu em 60 segundos.', 'Tente de novo. Se repetir, veja a aba Execuções no Apps Script.');
+    }, 60000);
+    function fim(acao) {
+      clearTimeout(limite);
+      if (n !== pedido) return;
+      try { acao(); } catch (e) { falhou('Exibição do resultado', e.message); }
+    }
     fetch(API_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' }, // evita o preflight de CORS
       body: JSON.stringify({ token: TOKEN, q: q })
-    }).then(function (r) { return r.json(); }).then(
-      function (d) { if (n === pedido) mostrar(d); },
-      function () { if (n === pedido) alternativa(q); }
-    );
+    }).then(function (r) {
+      return r.text().then(function (texto) {
+        fim(function () {
+          var d;
+          try { d = JSON.parse(texto); } catch (e) {
+            falhou('Resposta do Apps Script', 'Veio uma página em vez de dados (HTTP ' + r.status + ').',
+              'Confira se a implantação está como "Executar como: Eu" e "Qualquer pessoa".');
+            return;
+          }
+          receber(d);
+        });
+      });
+    }).catch(function () { fim(function () { alternativa(q); }); });
   }
 
-  if (termo) buscar(); else campo.focus();
+  if (termo) buscar();
+  else {
+    add('margin-top:10px;', 'Não achei o endereço do cliente nesta tela. Digite no campo acima ou abra o cliente e use o botão.');
+    campo.focus();
+  }
 })();
