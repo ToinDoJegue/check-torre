@@ -120,6 +120,8 @@
   painel.appendChild(topo);
   painel.appendChild(auto);
   painel.appendChild(busca);
+  var dataPlanilha = el('div', 'display:none;padding:6px 14px;background:#f3f4f6;color:#374151;font-size:12px;');
+  painel.appendChild(dataPlanilha);
   painel.appendChild(corpo);
   raiz.appendChild(painel);
   document.body.appendChild(host);
@@ -323,7 +325,24 @@
     }).catch(function () { /* a próxima busca mostra o erro de conexão */ });
   }
 
+  function quando(iso) {
+    var d = new Date(iso);
+    var min = Math.max(0, Math.round((Date.now() - d) / 60000));
+    var ha = min < 1 ? 'agora' : min < 60 ? 'há ' + min + ' min' : min < 1440 ? 'há ' + Math.floor(min / 60) + ' h' : 'há ' + Math.floor(min / 1440) + ' d';
+    return d.toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) + ' (' + ha + ')';
+  }
+
+  function mostrarData(a) {
+    dataPlanilha.textContent = '';
+    dataPlanilha.style.display = a ? 'block' : 'none';
+    if (!a) return;
+    if (a.origem) add('', 'Planilha de origem editada: ' + quando(a.origem), dataPlanilha);
+    if (a.mudanca) add('', 'Mudança percebida aqui: ' + quando(a.mudanca), dataPlanilha);
+    if (!a.origem && !a.mudanca) add('', 'Última atualização: ainda sem registro', dataPlanilha);
+  }
+
   function receber(d) {
+    mostrarData(d.atualizacao);
     lerEstadoToken(d);
     if (d.erro === 'Token inválido') {
       pedirToken(TOKEN ? 'Token incorreto. Digite de novo:' : 'Digite o token de acesso:');
