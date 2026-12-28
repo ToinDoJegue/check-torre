@@ -1,0 +1,260 @@
+(function () {
+  // ===== CONFIGURAÇÃO =====
+  var API_URL = window.ATENDIMENTO_URL || ''; // vem do favorito, para não ficar pública no GitHub
+  // ========================
+
+  if (API_URL.indexOf('https://script.google.com/') !== 0) {
+    alert('Cole a URL do Apps Script (termina em /exec) no bookmarklet.');
+    return;
+  }
+
+  // O token é digitado no painel e fica salvo neste navegador, para este site
+  var CHAVE = 'painel-atendimento-token';
+  var TOKEN = '';
+  try { TOKEN = localStorage.getItem(CHAVE) || ''; } catch (e) { /* armazenamento bloqueado */ }
+
+  // Texto selecionado na página ou dentro de um campo
+  function selecao() {
+    var a = document.activeElement;
+    try {
+      if (a && /^(INPUT|TEXTAREA)$/.test(a.tagName) && a.type !== 'password' && a.selectionEnd > a.selectionStart) {
+        return a.value.slice(a.selectionStart, a.selectionEnd);
+      }
+    } catch (e) { /* alguns tipos de campo não permitem ler a seleção */ }
+    return String(window.getSelection() || '');
+  }
+  // Endereço do cliente no cartão do contrato
+  function enderecoDaTela() {
+    var seletores = ['.address-section .address', 'span.address'];
+    for (var i = 0; i < seletores.length; i++) {
+      var achados = Array.prototype.slice.call(document.querySelectorAll(seletores[i]));
+      var visivel = achados.filter(function (e) { return e.getClientRects().length && e.textContent.trim(); })[0];
+      if (visivel) return visivel.textContent;
+    }
+    return '';
+  }
+  // Se houver texto selecionado, ele tem prioridade sobre o endereço da tela
+  var termo = (selecao().trim() || enderecoDaTela()).replace(/\s+/g, ' ').trim().slice(0, 200);
+
+  var ID = 'painel-atendimento';
+  var antigo = document.getElementById(ID);
+  if (antigo) antigo.remove();
+
+  function el(tag, css, texto) {
+    var e = document.createElement(tag);
+    e.style.cssText = css || '';
+    if (texto != null) e.textContent = texto; // textContent: nada vindo da planilha vira HTML
+    return e;
+  }
+
+  // Shadow DOM isola o painel do CSS do sistema de atendimento
+  var host = el('div', 'all:initial;position:fixed;top:16px;right:16px;z-index:2147483647;');
+  host.id = ID;
+  var raiz = host.attachShadow({ mode: 'open' });
+  var painel = el('div', 'width:380px;max-width:92vw;max-height:88vh;display:flex;flex-direction:column;background:#fff;' +
+    'color:#1f2937;border-radius:12px;overflow:hidden;box-shadow:0 12px 36px rgba(0,0,0,.3);font:14px/1.45 system-ui,sans-serif;');
+  var topo = el('div', 'display:flex;justify-content:space-between;align-items:center;padding:10px 14px;background:#c2410c;color:#fff;font-weight:600;', 'Atendimento');
+  var fechar = el('button', 'background:none;border:0;color:#fff;font-size:22px;line-height:1;cursor:pointer;', '×');
+  fechar.setAttribute('aria-label', 'Fechar');
+  fechar.onclick = function () { host.remove(); };
+  var botoes = el('div', 'display:flex;align-items:center;gap:12px;');
+  var trocar = el('button', 'background:none;border:1px solid #fff;border-radius:6px;padding:2px 8px;color:#fff;font:inherit;font-size:12px;cursor:pointer;', 'Token');
+  trocar.onclick = function () { pedirToken('Digite o token de acesso:'); };
+  botoes.appendChild(trocar);
+  botoes.appendChild(fechar);
+  topo.appendChild(botoes);
+
+  var busca = el('form', 'display:flex;gap:6px;padding:10px 14px;border-bottom:1px solid #e5e7eb;');
+  var campo = el('input', 'flex:1;min-width:0;padding:7px 9px;border:1px solid #9ca3af;border-radius:7px;font:inherit;color:#1f2937;background:#fff;');
+  campo.placeholder = 'Chamado, site, cidade, endereço, CEP…';
+  campo.value = termo;
+  var ir = el('button', 'padding:7px 12px;border:0;border-radius:7px;background:#c2410c;color:#fff;font:inherit;font-weight:600;cursor:pointer;', 'Buscar');
+  busca.appendChild(campo);
+  busca.appendChild(ir);
+  busca.onsubmit = function (e) { e.preventDefault(); buscar(); };
+  // Impede que atalhos de teclado do sistema disparem enquanto se digita
+  ['keydown', 'keypress', 'keyup'].forEach(function (t) {
+    host.addEventListener(t, function (e) { e.stopPropagation(); });
+  });
+
+  var corpo = el('div', 'padding:4px 14px 14px;overflow:auto;');
+  painel.appendChild(topo);
+  painel.appendChild(busca);
+  painel.appendChild(corpo);
+  raiz.appendChild(painel);
+  document.body.appendChild(host);
+
+  function add(css, texto, pai) {
+    var e = el('div', css, texto);
+    (pai || corpo).appendChild(e);
+    return e;
+  }
+  function titulo(t) { add('margin:12px 0 4px;font-weight:700;color:#9a3412;', t); }
+  function link(texto, href) {
+    var a = el('a', 'color:#1d4ed8;', texto);
+    a.href = href;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    corpo.appendChild(a);
+  }
+  function maps(l) { return 'https://www.google.com/maps?q=' + l.lat + ',' + l.lng; }
+
+  function resumo(d) {
+    var l = [];
+    d.chamados.forEach(function (c) {
+      l.push('Chamado: ' + c.chamado, 'Site: ' + c.site + ' | Cidade: ' + c.cidade, 'Ocorrência: ' + c.ocorrencia,
+        'Estágio: ' + c.estagio + ' | Status: ' + c.status, 'Endereço: ' + c.endereco, '');
+    });
+    if (!d.chamados.length) l.push('Consulta: ' + d.consulta);
+    if (d.mapa) l.push('Situação: ' + d.mapa.situacao.texto);
+    if (d.local) l.push('Local: ' + d.local.descricao + ' (' + d.local.origem + ')', maps(d.local));
+    if (d.mapa) {
+      d.mapa.areas.forEach(function (a) { l.push('Área: ' + a.nome); });
+      d.mapa.proximos.slice(0, 3).forEach(function (p) { 
+        l.push('Próximo: ' + p.nome + ' (' + p.km + ' km)');
+        p.chamados.forEach(function (c) { l.push('  Chamado ' + c.chamado + ': ' + c.ocorrencia + ' | ' + c.estagio + ' | ' + c.status); });
+      });
+    }
+    return l.join('\n');
+  }
+
+  function copiar(texto, botao) {
+    function pronto(ok) { botao.textContent = ok ? 'Copiado ✓' : 'Não foi possível copiar'; }
+    function antigoJeito() {
+      var t = el('textarea', 'position:fixed;opacity:0;');
+      t.value = texto;
+      document.body.appendChild(t);
+      t.select();
+      var ok = document.execCommand('copy');
+      t.remove();
+      pronto(ok);
+    }
+    if (navigator.clipboard) navigator.clipboard.writeText(texto).then(function () { pronto(true); }, antigoJeito);
+    else antigoJeito();
+  }
+
+  function pedirToken(mensagem) {
+    pedido++; // descarta busca em andamento
+    corpo.textContent = '';
+    add('margin:10px 0 6px;', mensagem);
+    var f = el('form', 'display:flex;gap:6px;');
+    var t = el('input', campo.style.cssText);
+    t.type = 'password';
+    t.autocomplete = 'off';
+    t.placeholder = 'Token';
+    f.appendChild(t);
+    f.appendChild(el('button', ir.style.cssText, 'Salvar'));
+    f.onsubmit = function (e) {
+      e.preventDefault();
+      TOKEN = t.value.trim();
+      var salvo = true;
+      try {
+        if (TOKEN) localStorage.setItem(CHAVE, TOKEN); else localStorage.removeItem(CHAVE);
+      } catch (err) { salvo = false; }
+      if (campo.value.trim()) { buscar(); return; }
+      corpo.textContent = '';
+      add('margin-top:10px;', !TOKEN ? 'Token apagado.' : salvo ? 'Token salvo. Faça sua busca.' : 'Token válido só até fechar o painel.');
+      campo.focus();
+    };
+    corpo.appendChild(f);
+    add('margin-top:6px;color:#4b5563;font-size:12px;', 'Fica salvo neste navegador. Para apagar, salve em branco.');
+    t.focus();
+  }
+
+  function mostrar(d) {
+    if (!d.ok && d.erro === 'Token inválido') {
+      pedirToken(TOKEN ? 'Token incorreto. Digite de novo:' : 'Digite o token de acesso:');
+      return;
+    }
+    corpo.textContent = '';
+    if (!d.ok) { add('margin-top:10px;color:#b91c1c;', 'Erro: ' + d.erro); return; }
+
+    if (d.mapa) {
+      var cores = { alerta: '#fee2e2;color:#991b1b;', atencao: '#fef3c7;color:#92400e;', ok: '#dcfce7;color:#166534;' };
+      add('margin-top:12px;padding:10px 12px;border-radius:8px;font-weight:700;background:' + cores[d.mapa.situacao.nivel], d.mapa.situacao.texto);
+    }
+    var b = el('button', 'margin-top:12px;width:100%;padding:9px;border:0;border-radius:8px;background:#1f2937;color:#fff;font:inherit;font-weight:600;cursor:pointer;', 'Copiar resumo');
+    b.onclick = function () { copiar(resumo(d), b); };
+    corpo.appendChild(b);
+
+    function cartao(c) {
+      var cx = add('margin:6px 0;padding:8px 10px;border:1px solid #e5e7eb;border-radius:8px;');
+      var t = add('display:flex;justify-content:space-between;gap:8px;font-weight:600;', c.chamado + ' · ' + c.site, cx);
+      if (c.status) t.appendChild(el('span', 'padding:0 8px;border-radius:99px;background:#ffedd5;color:#9a3412;font-size:12px;', c.status));
+      add('', c.ocorrencia, cx);
+      add('color:#4b5563;', 'Estágio: ' + c.estagio, cx);
+      add('color:#4b5563;', c.endereco + (c.cidade ? ' · ' + c.cidade : ''), cx);
+    }
+    // Em busca por endereço, o que interessa são os chamados dos sites próximos
+    if (d.chamados.length || !d.mapa) {
+      titulo('Chamados (' + d.totalChamados + ')');
+      if (!d.chamados.length) add('', 'Nenhum chamado encontrado.');
+      d.chamados.forEach(cartao);
+    }
+    if (d.totalChamados > d.chamados.length) add('color:#4b5563;', 'Mostrando os primeiros ' + d.chamados.length + '.');
+
+    if (d.local) {
+      titulo('Localização');
+      add('', d.local.descricao + ' (' + d.local.origem + ')');
+      link('Abrir no Google Maps', maps(d.local));
+    }
+    if (d.mapa) {
+      if (d.mapa.temAreas) {
+        titulo('Áreas do mapa');
+        if (!d.mapa.areas.length) add('', 'Fora das áreas do mapa.');
+        d.mapa.areas.forEach(function (a) { add('', a.nome + (a.camada ? ' (' + a.camada + ')' : '')); });
+      }
+      if (d.mapa.proximos.length) titulo('Pinos mais próximos');
+      d.mapa.proximos.forEach(function (p) {
+        add('padding:3px 0;' + (p.noRaio ? 'font-weight:600;' : ''), p.nome + (p.camada ? ' [' + p.camada + ']' : '') + ': ' + p.km + ' km');
+        p.chamados.forEach(cartao);
+      });
+      if (d.mapa.semPino.length) titulo('Na cidade, sem pino no mapa');
+      d.mapa.semPino.forEach(cartao);
+    }
+    d.avisos.forEach(function (a) { add('margin-top:8px;color:#92400e;', a); });
+  }
+
+  // Plano B: o servidor devolve a página pronta dentro de um iframe
+  function alternativa(q) {
+    corpo.textContent = '';
+    add('margin-top:10px;color:#92400e;', 'Conexão direta bloqueada. Usando o modo alternativo:');
+    var nome = 'atendimento' + Date.now();
+    var quadro = el('iframe', 'width:100%;height:380px;border:0;');
+    quadro.name = nome;
+    corpo.appendChild(quadro);
+    var f = el('form', 'display:none;');
+    f.method = 'POST';
+    f.action = API_URL;
+    f.target = nome;
+    var i = el('input');
+    i.type = 'hidden';
+    i.name = 'payload';
+    i.value = JSON.stringify({ token: TOKEN, q: q, formato: 'html' });
+    f.appendChild(i);
+    // Formulário e iframe precisam estar no mesmo lugar para o target funcionar em todos os navegadores
+    corpo.appendChild(f);
+    f.submit();
+    // Plano C: nova aba não depende da CSP da página
+    link('Ficou em branco? Abrir em nova aba', API_URL + '?formato=html&q=' + encodeURIComponent(q) + '&token=' + encodeURIComponent(TOKEN));
+  }
+
+  var pedido = 0;
+  function buscar() {
+    var q = campo.value.trim();
+    if (!q) { campo.focus(); return; }
+    var n = ++pedido; // ignora respostas de buscas antigas
+    corpo.textContent = '';
+    add('margin-top:10px;', 'Buscando…');
+    fetch(API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' }, // evita o preflight de CORS
+      body: JSON.stringify({ token: TOKEN, q: q })
+    }).then(function (r) { return r.json(); }).then(
+      function (d) { if (n === pedido) mostrar(d); },
+      function () { if (n === pedido) alternativa(q); }
+    );
+  }
+
+  if (termo) buscar(); else campo.focus();
+})();
