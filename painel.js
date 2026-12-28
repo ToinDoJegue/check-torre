@@ -73,7 +73,23 @@
   fechar.setAttribute('aria-label', 'Fechar');
   fechar.onclick = function () { host.remove(); };
   var botoes = el('div', 'display:flex;align-items:center;gap:12px;');
-  var trocar = el('button', 'background:none;border:1px solid #fff;border-radius:6px;padding:2px 8px;color:#fff;font:inherit;font-size:12px;cursor:pointer;', 'Token');
+  var trocar = el('button', 'display:flex;align-items:center;gap:6px;background:#fff;border:0;border-radius:6px;padding:3px 8px;color:#1f2937;font:inherit;font-size:12px;cursor:pointer;');
+  var bolinha = el('span', 'width:10px;height:10px;border-radius:50%;');
+  var rotulo = el('span');
+  trocar.appendChild(bolinha);
+  trocar.appendChild(rotulo);
+  function estadoToken(estado) {
+    var e = {
+      pendente: ['#9ca3af', 'Token', 'Token ainda não verificado. Clique para trocar'],
+      ok: ['#16a34a', 'Token ok', 'Token aceito pelo Apps Script. Clique para trocar'],
+      invalido: ['#dc2626', 'Token inválido', 'Token recusado ou não informado. Clique para digitar'],
+      semProtecao: ['#f59e0b', 'Sem proteção', 'O Apps Script não exige token. Crie a propriedade TOKEN no projeto']
+    }[estado];
+    bolinha.style.background = e[0];
+    rotulo.textContent = e[1];
+    trocar.title = e[2];
+  }
+  estadoToken('pendente');
   trocar.onclick = function () { pedirToken('Digite o token de acesso:'); };
   botoes.appendChild(trocar);
   botoes.appendChild(fechar);
@@ -171,6 +187,7 @@
     f.onsubmit = function (e) {
       e.preventDefault();
       TOKEN = t.value.trim();
+      estadoToken('pendente');
       var salvo = true;
       try {
         if (TOKEN) localStorage.setItem(CHAVE, TOKEN); else localStorage.removeItem(CHAVE);
@@ -179,6 +196,7 @@
       corpo.textContent = '';
       add('margin-top:10px;', !TOKEN ? 'Token apagado.' : salvo ? 'Token salvo. Faça sua busca.' : 'Token válido só até fechar o painel.');
       campo.focus();
+      verificarToken();
     };
     corpo.appendChild(f);
     add('margin-top:6px;color:#4b5563;font-size:12px;', 'Fica salvo neste navegador. Para apagar, salve em branco.');
@@ -280,7 +298,33 @@
     if (etapas && etapas.length) mostrarEtapas(etapas, true);
   }
 
+  // Só fica verde quando o servidor exige token e aceitou o que foi enviado
+  function lerEstadoToken(d) {
+    estadoToken(d.erro === 'Token inválido' ? 'invalido' :
+      d.protegido === true ? 'ok' : d.protegido === false ? 'semProtecao' : 'pendente');
+  }
+
+  function enviar(q) {
+    return fetch(API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' }, // evita o preflight de CORS
+      body: JSON.stringify({ token: TOKEN, q: q })
+    });
+  }
+
+  // Consulta vazia: confere o token sem pesquisar nada
+  function verificarToken() {
+    var usado = TOKEN;
+    var n = pedido;
+    enviar('').then(function (r) { return r.json(); }).then(function (d) {
+      if (n !== pedido || usado !== TOKEN) return; // já houve outra busca ou troca de token
+      lerEstadoToken(d);
+      if (d.erro === 'Token inválido') receber(d);
+    }).catch(function () { /* a próxima busca mostra o erro de conexão */ });
+  }
+
   function receber(d) {
+    lerEstadoToken(d);
     if (d.erro === 'Token inválido') {
       pedirToken(TOKEN ? 'Token incorreto. Digite de novo:' : 'Digite o token de acesso:');
       return;
@@ -318,11 +362,7 @@
       if (n !== pedido) return;
       try { acao(); } catch (e) { falhou('Exibição do resultado', e.message); }
     }
-    fetch(API_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' }, // evita o preflight de CORS
-      body: JSON.stringify({ token: TOKEN, q: q })
-    }).then(function (r) {
+    enviar(q).then(function (r) {
       return r.text().then(function (texto) {
         fim(function () {
           var d;
@@ -341,5 +381,6 @@
   else {
     add('margin-top:10px;', 'Não achei o endereço do cliente nesta tela. Digite no campo acima ou abra o cliente e use o botão.');
     campo.focus();
+    verificarToken();
   }
 })();
