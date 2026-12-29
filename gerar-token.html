@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'">
+<title>Gerar arquivo do token</title>
+<style>
+body{margin:0;background:#f3f4f6;color:#1f2937;font:16px/1.5 system-ui,sans-serif}
+main{max-width:440px;margin:40px auto;padding:24px;background:#fff;border-radius:12px;box-shadow:0 4px 16px rgba(0,0,0,.1)}
+h1{margin:0 0 8px;font-size:22px;color:#9a3412}
+label{display:block;margin-top:16px;font-weight:600}
+input{box-sizing:border-box;width:100%;margin-top:4px;padding:10px;border:1px solid #9ca3af;border-radius:7px;font:inherit}
+button{width:100%;margin-top:20px;padding:11px;border:0;border-radius:7px;background:#c2410c;color:#fff;font:inherit;font-weight:600;cursor:pointer}
+small{color:#4b5563}
+#msg{margin-top:14px;font-weight:600}
+</style>
+</head>
+<body>
+<main>
+<h1>Gerar arquivo do token</h1>
+<small>Tudo acontece neste navegador. Nada é enviado pela internet.</small>
+<form id="f" autocomplete="off">
+<label>Token<input id="token" type="password" autocomplete="off" required></label>
+<label>Senha do arquivo<input id="senha" type="password" autocomplete="new-password"></label>
+<small>Será pedida ao abrir o arquivo no painel. Se deixar em branco, qualquer pessoa com o arquivo consegue usar o token.</small>
+<label>Repita a senha<input id="senha2" type="password" autocomplete="new-password"></label>
+<button>Baixar arquivo</button>
+</form>
+<div id="msg" role="status"></div>
+</main>
+<script>
+(function () {
+  var ITER = 600000;
+  function $(id) { return document.getElementById(id); }
+  function b64(b) { return btoa(String.fromCharCode.apply(null, new Uint8Array(b))); }
+  async function cifrar(token, senha) {
+    var enc = new TextEncoder();
+    var salt = crypto.getRandomValues(new Uint8Array(16));
+    var iv = crypto.getRandomValues(new Uint8Array(12));
+    var base = await crypto.subtle.importKey('raw', enc.encode('check-torre:' + senha), 'PBKDF2', false, ['deriveKey']);
+    var chave = await crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: salt, iterations: ITER },
+      base, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
+    var dados = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv }, chave, enc.encode(token));
+    return JSON.stringify({ tipo: 'check-torre-token', v: 1, senha: !!senha, iter: ITER, salt: b64(salt), iv: b64(iv), dados: b64(dados) });
+  }
+  $('f').addEventListener('submit', async function (e) {
+    e.preventDefault();
+    var token = $('token').value.trim(), senha = $('senha').value;
+    if (!token) { $('msg').textContent = 'Digite o token.'; return; }
+    if (senha !== $('senha2').value) { $('msg').textContent = 'As senhas não são iguais.'; return; }
+    try {
+      var url = URL.createObjectURL(new Blob([await cifrar(token, senha)], { type: 'text/plain' }));
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = 'token-atendimento.txt';
+      a.click();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
+      $('f').reset();
+      $('msg').textContent = 'Arquivo gerado: token-atendimento.txt';
+    } catch (err) {
+      $('msg').textContent = 'Não foi possível gerar: ' + err.message;
+    }
+  });
+})();
+</script>
+</body>
+</html>

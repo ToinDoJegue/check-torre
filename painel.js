@@ -8,10 +8,10 @@
     return;
   }
 
-  // O token é digitado no painel e fica salvo neste navegador, para este site
+  // Token do arquivo: vale até fechar a aba (sessionStorage). Token digitado: fica salvo neste navegador
   var CHAVE = 'painel-atendimento-token';
   var TOKEN = '';
-  try { TOKEN = localStorage.getItem(CHAVE) || ''; } catch (e) { /* armazenamento bloqueado */ }
+  try { TOKEN = sessionStorage.getItem(CHAVE) || localStorage.getItem(CHAVE) || ''; } catch (e) { /* armazenamento bloqueado */ }
 
   // Texto selecionado na página ou dentro de um campo
   function selecao() {
@@ -82,7 +82,7 @@
     var e = {
       pendente: ['#9ca3af', 'Token', 'Token ainda não verificado. Clique para trocar'],
       ok: ['#16a34a', 'Token ok', 'Token aceito pelo Apps Script. Clique para trocar'],
-      invalido: ['#dc2626', 'Token inválido', 'Token recusado ou não informado. Clique para digitar'],
+      invalido: ['#dc2626', 'Token inválido', 'Token recusado ou não informado. Clique para informar'],
       semProtecao: ['#f59e0b', 'Sem proteção', 'O Apps Script não exige token. Crie a propriedade TOKEN no projeto']
     }[estado];
     bolinha.style.background = e[0];
@@ -90,7 +90,7 @@
     trocar.title = e[2];
   }
   estadoToken('pendente');
-  trocar.onclick = function () { pedirToken('Digite o token de acesso:'); };
+  trocar.onclick = function () { pedirToken('Selecione o arquivo do token:'); };
   botoes.appendChild(trocar);
   botoes.appendChild(fechar);
   topo.appendChild(botoes);
@@ -175,34 +175,96 @@
     else antigoJeito();
   }
 
-  function pedirToken(mensagem) {
-    pedido++; // descarta busca em andamento
+  function usarToken(token, doArquivo) {
+    TOKEN = token;
+    estadoToken('pendente');
+    var salvo = true;
+    try {
+      sessionStorage.removeItem(CHAVE);
+      localStorage.removeItem(CHAVE);
+      if (TOKEN) (doArquivo ? sessionStorage : localStorage).setItem(CHAVE, TOKEN);
+    } catch (err) { salvo = false; }
+    if (campo.value.trim()) { buscar(); return; }
     corpo.textContent = '';
-    add('margin:10px 0 6px;', mensagem);
+    add('margin-top:10px;', !TOKEN ? 'Token apagado.' : salvo ? 'Token carregado. Faça sua busca.' : 'Token válido só até fechar o painel.');
+    campo.focus();
+    verificarToken();
+  }
+
+  // Arquivo criado em gerar-token.html: AES-GCM com chave derivada da senha (PBKDF2)
+  function lerArquivo(texto) {
+    var a = JSON.parse(texto);
+    if (a.tipo !== 'check-torre-token' || a.v !== 1 || !(a.iter >= 1 && a.iter <= 2000000)) throw new Error('formato');
+    return a;
+  }
+  function bytes(b64) { return Uint8Array.from(atob(b64), function (c) { return c.charCodeAt(0); }); }
+  function decifrar(a, senha) {
+    var sub = window.crypto.subtle;
+    return sub.importKey('raw', new TextEncoder().encode('check-torre:' + senha), 'PBKDF2', false, ['deriveKey']).then(function (base) {
+      return sub.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: bytes(a.salt), iterations: a.iter },
+        base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+    }).then(function (chave) {
+      return sub.decrypt({ name: 'AES-GCM', iv: bytes(a.iv) }, chave, bytes(a.dados));
+    }).then(function (b) { return new TextDecoder().decode(b); });
+  }
+
+  function formSenha(rotulo, botao, aoEnviar, pai) {
     var f = el('form', 'display:flex;gap:6px;');
     var t = el('input', campo.style.cssText);
     t.type = 'password';
     t.autocomplete = 'off';
-    t.placeholder = 'Token';
+    t.placeholder = rotulo;
     f.appendChild(t);
-    f.appendChild(el('button', ir.style.cssText, 'Salvar'));
-    f.onsubmit = function (e) {
-      e.preventDefault();
-      TOKEN = t.value.trim();
-      estadoToken('pendente');
-      var salvo = true;
-      try {
-        if (TOKEN) localStorage.setItem(CHAVE, TOKEN); else localStorage.removeItem(CHAVE);
-      } catch (err) { salvo = false; }
-      if (campo.value.trim()) { buscar(); return; }
-      corpo.textContent = '';
-      add('margin-top:10px;', !TOKEN ? 'Token apagado.' : salvo ? 'Token salvo. Faça sua busca.' : 'Token válido só até fechar o painel.');
-      campo.focus();
-      verificarToken();
+    f.appendChild(el('button', ir.style.cssText, botao));
+    f.onsubmit = function (e) { e.preventDefault(); aoEnviar(t.value); };
+    pai.appendChild(f);
+    return t;
+  }
+
+  function pedirToken(mensagem) {
+    pedido++; // descarta busca em andamento
+    corpo.textContent = '';
+    add('margin:10px 0 6px;', mensagem);
+
+    var arquivo = el('input', 'display:none;');
+    arquivo.type = 'file';
+    arquivo.accept = '.txt';
+    var escolher = el('button', 'width:100%;padding:9px;border:0;border-radius:7px;background:#c2410c;color:#fff;font:inherit;font-weight:600;cursor:pointer;', 'Selecionar arquivo do token');
+    escolher.onclick = function () { arquivo.click(); };
+    corpo.appendChild(arquivo);
+    corpo.appendChild(escolher);
+    var area = add('margin-top:8px;');
+    function aviso(t) { area.textContent = ''; add('color:#b91c1c;', t, area); }
+
+    arquivo.onchange = function () {
+      var arq = arquivo.files[0];
+      arquivo.value = ''; // permite escolher o mesmo arquivo de novo
+      if (!arq) return;
+      if (!window.crypto || !window.crypto.subtle) { aviso('Este site não usa HTTPS, e o navegador não permite abrir o arquivo aqui. Digite o token.'); return; }
+      if (arq.size > 10000) { aviso('Este não é um arquivo de token.'); return; }
+      var leitor = new FileReader();
+      leitor.onerror = function () { aviso('Não foi possível ler o arquivo.'); };
+      leitor.onload = function () {
+        var a;
+        try { a = lerArquivo(leitor.result); } catch (e) { aviso('Este não é um arquivo de token válido.'); return; }
+        function abrir(senha) {
+          decifrar(a, senha).then(function (t) { usarToken(t, true); }, function () {
+            aviso(a.senha ? 'Senha incorreta ou arquivo danificado.' : 'Arquivo danificado.');
+            if (a.senha) pedirSenha();
+          });
+        }
+        function pedirSenha() { formSenha('Senha do arquivo', 'Abrir', abrir, area).focus(); }
+        area.textContent = '';
+        if (a.senha) pedirSenha(); else abrir('');
+      };
+      leitor.readAsText(arq);
     };
-    corpo.appendChild(f);
-    add('margin-top:6px;color:#4b5563;font-size:12px;', 'Fica salvo neste navegador. Para apagar, salve em branco.');
-    t.focus();
+
+    var manual = el('details', 'margin-top:12px;font-size:13px;');
+    manual.appendChild(el('summary', 'cursor:pointer;', 'Digitar ou apagar o token'));
+    formSenha('Token', 'Salvar', function (v) { usarToken(v.trim(), false); }, manual).style.marginTop = '6px';
+    add('margin-top:6px;color:#4b5563;', 'O token digitado fica salvo neste navegador. Para apagar, salve em branco.', manual);
+    corpo.appendChild(manual);
   }
 
   function mostrar(d) {
@@ -345,7 +407,7 @@
     mostrarData(d.atualizacao);
     lerEstadoToken(d);
     if (d.erro === 'Token inválido') {
-      pedirToken(TOKEN ? 'Token incorreto. Digite de novo:' : 'Digite o token de acesso:');
+      pedirToken(TOKEN ? 'Token recusado. Selecione o arquivo de novo:' : 'Selecione o arquivo do token:');
       return;
     }
     if (!d.etapas) {
